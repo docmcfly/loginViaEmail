@@ -1,110 +1,88 @@
 <?php
+
+declare(strict_types=1);
+
 /**
+ *
  * This file is part of the "login via email" Extension for TYPO3 CMS.
  *
  * For the full copyright and license information, please read the
  * LICENSE.txt file that was distributed with this source code.
  *
- * (c) 2026 C. Gogolin <service@cylancer.net>
+ * (c) 2025-2026 C. Gogolin <service@cylancer.net>
  *
  */
 
 namespace Cylancer\Loginviaemail\Services;
 
 use TYPO3\CMS\Core\Authentication\AbstractAuthenticationService;
+use TYPO3\CMS\Core\Authentication\LoginType;
 use TYPO3\CMS\Core\Database\ConnectionPool;
-use TYPO3\CMS\Core\Crypto\PasswordHashing\PasswordHashFactory;
+use TYPO3\CMS\Core\Database\Query\QueryHelper;
+use TYPO3\CMS\Core\Database\Query\Restriction\DeletedRestriction;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
+/**
+ * Finds the frontend user by the e-mail address entered as username.
+ *
+ * The service only looks up the user ("getUserFE"). The password is checked by the
+ * core authentication service afterwards, so password rehashing, login logging and
+ * the timing attack protection of the core stay active.
+ */
 class EMailFrontendUserAuthenticationService extends AbstractAuthenticationService
 {
-
-    protected string $email_column = 'email';
-
-    protected array $loginData = [];
-
-    private const SERVICE_KEY = 'Cylancer\Loginviaemail\Services\EMailFrontendUserAuthenticationService';
+    private const EMAIL_COLUMN = 'email';
 
     /**
-     * Returns the service key.
+     * Returns the user whose username or e-mail address matches the entered value, but
+     * only if exactly one user matches. Otherwise false is returned and the next service
+     * (usually the core service, which searches by username) takes over.
      *
-     * @return string
+     * @return array<string, mixed>|false
      */
-    public function getServiceKey(): string
+    public function getUser(): array|false
     {
-        return EMailFrontendUserAuthenticationService::SERVICE_KEY;
-    }
-
-    /**
-     *
-     * @inheritdoc
-     *
-     * @param array $user
-     * @return number
-     */
-    public function authUser(array $user): int
-    {
-        if ($user == null) {
-            return 150; // no auth - continue
-        } else {
-            if ($this->checkPassword(trim($this->login['uident']), $user[$this->pObj->userident_column])) {
-                return 250; // successful - stop
-            } else {
-                return -50; // failed - stop
-            }
+        if (LoginType::tryFrom($this->login['status'] ?? '') !== LoginType::LOGIN) {
+            return false;
         }
-    }
-
-    /**
-     *
-     * @inheritdoc
-     *
-     * @return array|boolean
-     */
-    public function getUser(): array|bool
-    {
-        $userTable = $this->pObj->user_table;
-
-        $qb = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($userTable);
-
-        $uname = trim($this->login['uname']);
-        $p_uname = $qb->createNamedParameter($uname);
-
-        $query = $qb->select('*')->from($userTable);
-
-        if (filter_var($uname, FILTER_VALIDATE_EMAIL)) {
-            $query->where(
-                $qb->expr()->or(
-                    $qb->expr()->eq($this->pObj->username_column, $p_uname),
-                    $qb->expr()->eq($this->email_column, $p_uname)
-                )
-            );
-        } else {
-            $query->where($qb->expr()
-                ->eq($this->pObj->username_column, $p_uname));
+        $username = trim((string)($this->login['uname'] ?? ''));
+        if ($username === '' || (string)($this->login['uident_text'] ?? '') === '') {
+            // No password: the core service writes the log entry for this attempt.
+            return false;
+        }
+        if (filter_var($username, FILTER_VALIDATE_EMAIL) === false) {
+            // Plain username: nothing to do for this service.
+            return false;
         }
 
-        if ($this->pObj->checkPid) {
-            $query->andWhere(
-                $qb->expr()->in('pid', $this->pObj->checkPid_value)
-            );
+        $table = (string)($this->db_user['table'] ?? '');
+        $usernameColumn = (string)($this->db_user['username_column'] ?? '');
+        if ($table === '' || $usernameColumn === '') {
+            return false;
         }
 
-        $query->setMaxResults(2); //  0 : not found / 1 : found / 2 : to many found.
+        $queryBuilder = GeneralUtility::makeInstance(ConnectionPool::class)->getQueryBuilderForTable($table);
+        // Same restrictions as the core: deleted records and the enable clause of the
+        // user authentication (disabled, start/end time, storage folder check).
+        $queryBuilder->getRestrictions()->removeAll()->add(GeneralUtility::makeInstance(DeletedRestriction::class));
+        $username = $queryBuilder->createNamedParameter($username);
+        $constraints = array_filter([
+            $queryBuilder->expr()->or(
+                $queryBuilder->expr()->eq($usernameColumn, $username),
+                $queryBuilder->expr()->eq(self::EMAIL_COLUMN, $username)
+            ),
+            QueryHelper::stripLogicalOperatorPrefix((string)($this->db_user['enable_clause'] ?? '')),
+        ]);
 
-        $rows = $query->executeQuery()->fetchAllAssociative();
-        if (count($rows) == 1) {
-            return $rows[0];
-        }
-        return false;
-    }
+        // 0 rows: not found, 1 row: found, 2 rows: ambiguous.
+        $rows = $queryBuilder
+            ->select('*')
+            ->from($table)
+            ->where(...$constraints)
+            ->setMaxResults(2)
+            ->executeQuery()
+            ->fetchAllAssociative();
 
-    /**
-     * Check the password
-     * @return bool
-     **/
-    private function checkPassword($password, $passwordHash): bool
-    {
-        return GeneralUtility::makeInstance(PasswordHashFactory::class)->get($passwordHash, $this->authInfo['loginType'])->checkPassword($password, $passwordHash);
+        return count($rows) === 1 ? $rows[0] : false;
     }
 }

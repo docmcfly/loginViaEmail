@@ -1,34 +1,36 @@
 <?php
+
 /**
+ *
  * This file is part of the "login via email" Extension for TYPO3 CMS.
  *
  * For the full copyright and license information, please read the
  * LICENSE.txt file that was distributed with this source code.
  *
- * (c) 2026 C. Gogolin <service@cylancer.net>
+ * (c) 2025-2026 C. Gogolin <service@cylancer.net>
  *
  */
 
 use Cylancer\Loginviaemail\Services\EMailFrontendUserAuthenticationService;
+use TYPO3\CMS\Core\Utility\ExtensionManagementUtility;
 
 defined('TYPO3') || die('Access denied.');
 
-\TYPO3\CMS\Core\Utility\ExtensionManagementUtility::addService(
-    // Extension Key
-    'cylancer',
-    // Service type
+// Finds the frontend user by e-mail address. Priority 60 > 50 (core service), so this
+// service is asked first. The password is checked by the core service ("authUserFE").
+ExtensionManagementUtility::addService(
+    'loginviaemail',
     'auth',
-    // Service key
-    'Cylancer\Loginviaemail\Services\EMailFrontendUserAuthenticationService',
-    info: [
+    EMailFrontendUserAuthenticationService::class,
+    [
         'title' => 'Login via email',
-        'description' => 'Allows a login with the e-mail address as username',
-        'subtype' => 'getUserFE,authUserFE',
+        'description' => 'Allows a frontend login with the e-mail address instead of the username',
+        'subtype' => 'getUserFE',
         'available' => true,
         'priority' => 60,
         'quality' => 50,
         'os' => '',
         'exec' => '',
-        'className' => EMailFrontendUserAuthenticationService::class
-    ]);
-
+        'className' => EMailFrontendUserAuthenticationService::class,
+    ]
+);
